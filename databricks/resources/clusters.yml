@@ -1,0 +1,25 @@
+resources:
+  clusters:
+    main_cluster:
+      cluster_name: lakehouse-main-cluster
+      spark_version: "14.3.x-scala2.12"
+      node_type_id: "Standard_D4s_v3"
+      num_workers: 2
+      autotermination_minutes: 30
+      spark_conf:
+        spark.databricks.delta.preview.enabled: "true"
+        spark.databricks.delta.schema.autoMerge.enabled: "true"
+        # OAuth pass-through for ADLS Gen2 (service principal auth)
+        fs.azure.account.auth.type: OAuth
+        fs.azure.account.oauth.provider.type: org.apache.hadoop.fs.azurebfs.oauth2.ClientCredsTokenProvider
+        fs.azure.account.oauth2.client.id: ${var.service_principal_id}
+        fs.azure.account.oauth2.client.secret: "{{secrets/lakehouse-scope/sp-client-secret}}"
+        fs.azure.account.oauth2.client.endpoint: "https://login.microsoftonline.com/{{secrets/lakehouse-scope/tenant-id}}/oauth2/token"
+      azure_attributes:
+        availability: SPOT_WITH_FALLBACK_AZURE
+        first_on_demand: 1
+        spot_bid_max_price: -1
+      custom_tags:
+        Project: azure-lakehouse-platform
+        Environment: ${bundle.target}
+        ManagedBy: databricks-asset-bundles

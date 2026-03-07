@@ -1,0 +1,221 @@
+# =============================================================================
+# Azure Databricks Lakehouse – CI/CD Pipeline
+# Triggered on every push to main; deploys DABs bundle to the prod workspace.
+# =============================================================================
+
+trigger:
+  branches:
+    include:
+      - main
+  paths:
+    include:
+      - databricks/**
+      - infrastructure/**
+      - governance/**
+
+pr:
+  branches:
+    include:
+      - main
+  paths:
+    include:
+      - databricks/**
+      - tests/**
+
+variables:
+  PYTHON_VERSION: "3.10"
+  DATABRICKS_CLI_VERSION: "0.209.0"
+
+# ---------------------------------------------------------------------------
+# Stage 1 – Validate & Test (runs on every PR and push)
+# ---------------------------------------------------------------------------
+stages:
+  - stage: Validate
+    displayName: "Validate & Unit Test"
+    pool:
+      vmImage: "ubuntu-latest"
+
+    jobs:
+      - job: UnitTests
+        displayName: "Run unit tests"
+        steps:
+          - task: UsePythonVersion@0
+            inputs:
+              versionSpec: $(PYTHON_VERSION)
+            displayName: "Set Python version"
+
+          - script: |
+              pip install --upgrade pip
+              pip install -e ".[dev]"
+            displayName: "Install Python dependencies"
+
+          - script: |
+              ruff check databricks/src tests
+              ruff format --check databricks/src tests
+            displayName: "Lint (ruff)"
+
+          - script: |
+              pytest tests/unit -v --tb=short \
+                --junitxml=$(Build.ArtifactStagingDirectory)/unit-test-results.xml \
+                --cov=databricks/src --cov-report=xml:$(Build.ArtifactStagingDirectory)/coverage.xml
+            displayName: "Run unit tests (PySpark local mode)"
+
+          - task: PublishTestResults@2
+            inputs:
+              testResultsFormat: "JUnit"
+              testResultsFiles: "$(Build.ArtifactStagingDirectory)/unit-test-results.xml"
+              testRunTitle: "Unit Tests"
+            condition: always()
+            displayName: "Publish test results"
+
+          - task: PublishCodeCoverageResults@2
+            inputs:
+              summaryFileLocation: "$(Build.ArtifactStagingDirectory)/coverage.xml"
+            condition: always()
+            displayName: "Publish code coverage"
+
+      - job: BundleValidate
+        displayName: "Validate DABs bundle"
+        steps:
+          - task: UsePythonVersion@0
+            inputs:
+              versionSpec: $(PYTHON_VERSION)
+
+          - script: |
+              curl -fsSL https://raw.githubusercontent.com/databricks/setup-cli/main/install.sh | sh
+            displayName: "Install Databricks CLI"
+
+          - script: |
+              cd databricks
+              databricks bundle validate -t dev
+            displayName: "Validate bundle (dev target)"
+            env:
+              DATABRICKS_HOST: $(DATABRICKS_HOST_DEV)
+              DATABRICKS_TOKEN: $(DATABRICKS_TOKEN_DEV)
+
+# ---------------------------------------------------------------------------
+# Stage 2 – Deploy to Dev (on push to main)
+# ---------------------------------------------------------------------------
+  - stage: DeployDev
+    displayName: "Deploy to Dev"
+    dependsOn: Validate
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    pool:
+      vmImage: "ubuntu-latest"
+
+    jobs:
+      - deployment: DeployDev
+        displayName: "Deploy DABs bundle to Dev workspace"
+        environment: "dev"
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+
+                - task: UsePythonVersion@0
+                  inputs:
+                    versionSpec: $(PYTHON_VERSION)
+
+                - script: |
+                    curl -fsSL https://raw.githubusercontent.com/databricks/setup-cli/main/install.sh | sh
+                  displayName: "Install Databricks CLI"
+
+                - script: |
+                    pip install --upgrade pip
+                    pip install -e ".[dev]"
+                  displayName: "Install Python dependencies"
+
+                - script: |
+                    cd databricks
+                    databricks bundle deploy -t dev
+                  displayName: "Deploy lakehouse bundle to Dev"
+                  env:
+                    DATABRICKS_HOST: $(DATABRICKS_HOST_DEV)
+                    DATABRICKS_TOKEN: $(DATABRICKS_TOKEN_DEV)
+
+                - script: |
+                    cd databricks
+                    databricks bundle run main_lakehouse_workflow -t dev
+                  displayName: "Trigger pipeline run in Dev"
+                  env:
+                    DATABRICKS_HOST: $(DATABRICKS_HOST_DEV)
+                    DATABRICKS_TOKEN: $(DATABRICKS_TOKEN_DEV)
+
+# ---------------------------------------------------------------------------
+# Stage 3 – Integration Tests on Dev (after pipeline run)
+# ---------------------------------------------------------------------------
+  - stage: IntegrationTest
+    displayName: "Integration Tests (Dev)"
+    dependsOn: DeployDev
+    condition: succeeded()
+    pool:
+      vmImage: "ubuntu-latest"
+
+    jobs:
+      - job: IntegrationTests
+        displayName: "Run integration & DQ tests against Dev workspace"
+        steps:
+          - task: UsePythonVersion@0
+            inputs:
+              versionSpec: $(PYTHON_VERSION)
+
+          - script: |
+              pip install --upgrade pip
+              pip install -e ".[dev]"
+            displayName: "Install Python dependencies"
+
+          - script: |
+              pytest tests/data_quality tests/integration -v --tb=short --timeout=600 \
+                --junitxml=$(Build.ArtifactStagingDirectory)/integration-test-results.xml
+            displayName: "Run integration & DQ tests"
+            env:
+              DATABRICKS_HOST: $(DATABRICKS_HOST_DEV)
+              DATABRICKS_TOKEN: $(DATABRICKS_TOKEN_DEV)
+              DATABRICKS_PIPELINE_BRONZE_ID: $(BRONZE_PIPELINE_ID_DEV)
+              DATABRICKS_PIPELINE_SILVER_ID: $(SILVER_PIPELINE_ID_DEV)
+              DATABRICKS_PIPELINE_GOLD_ID: $(GOLD_PIPELINE_ID_DEV)
+              DATABRICKS_SQL_WAREHOUSE_ID: $(SQL_WAREHOUSE_ID_DEV)
+
+          - task: PublishTestResults@2
+            inputs:
+              testResultsFormat: "JUnit"
+              testResultsFiles: "$(Build.ArtifactStagingDirectory)/integration-test-results.xml"
+              testRunTitle: "Integration Tests"
+            condition: always()
+
+# ---------------------------------------------------------------------------
+# Stage 4 – Deploy to Production (manual approval gate)
+# ---------------------------------------------------------------------------
+  - stage: DeployProd
+    displayName: "Deploy to Production"
+    dependsOn: IntegrationTest
+    condition: succeeded()
+    pool:
+      vmImage: "ubuntu-latest"
+
+    jobs:
+      - deployment: DeployProd
+        displayName: "Deploy DABs bundle to Production workspace"
+        environment: "prod"    # ← environment in Azure DevOps with approval gate
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+
+                - task: UsePythonVersion@0
+                  inputs:
+                    versionSpec: $(PYTHON_VERSION)
+
+                - script: |
+                    curl -fsSL https://raw.githubusercontent.com/databricks/setup-cli/main/install.sh | sh
+                  displayName: "Install Databricks CLI"
+
+                - script: |
+                    cd databricks
+                    databricks bundle deploy -t prod
+                  displayName: "Deploy lakehouse bundle to Production"
+                  env:
+                    DATABRICKS_HOST: $(DATABRICKS_HOST_PROD)
+                    DATABRICKS_TOKEN: $(DATABRICKS_TOKEN_PROD)

@@ -1,0 +1,54 @@
+bundle:
+  name: azure-lakehouse-platform
+
+variables:
+  catalog_name:
+    description: Unity Catalog name
+    default: lakehouse_catalog
+  schema_prefix:
+    description: Schema prefix for medallion layers
+    default: main
+  adls_account_name:
+    description: Azure Data Lake Storage Gen2 account name
+    default: lakehousestorage
+  adls_container_bronze:
+    description: ADLS Gen2 container for Bronze raw data
+    default: bronze
+  service_principal_id:
+    description: Azure Service Principal (App) client ID for cluster auth
+    default: ""
+
+targets:
+  dev:
+    mode: development
+    workspace:
+      host: https://adb-dev.azuredatabricks.net
+    variables:
+      catalog_name: lakehouse_catalog_dev
+      schema_prefix: dev
+      adls_account_name: lakehousestoragedev
+
+  staging:
+    mode: development
+    workspace:
+      host: https://adb-staging.azuredatabricks.net
+    variables:
+      catalog_name: lakehouse_catalog_staging
+      schema_prefix: staging
+      adls_account_name: lakehousestoragestageing
+
+  prod:
+    mode: production
+    workspace:
+      host: https://adb-prod.azuredatabricks.net
+    variables:
+      catalog_name: lakehouse_catalog
+      schema_prefix: main
+      adls_account_name: lakehousestorageprod
+
+include:
+  - resources/clusters.yml
+  - resources/pipelines/bronze_pipeline.yml
+  - resources/pipelines/silver_pipeline.yml
+  - resources/pipelines/gold_pipeline.yml
+  - resources/jobs/main_lakehouse_workflow.yml

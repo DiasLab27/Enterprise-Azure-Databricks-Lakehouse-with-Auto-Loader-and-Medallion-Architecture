@@ -1,0 +1,5 @@
+environment            = "staging"
+azure_location         = "westeurope"
+catalog_name           = "lakehouse_catalog_staging"
+storage_account_prefix = "lakehouse"
+resource_group_name    = "rg-lakehouse"
