@@ -1,11 +1,12 @@
 .PHONY: help install lint format test test-unit test-integration test-dq \
-        infra-init infra-plan infra-apply infra-destroy \
+        infra-test infra-init infra-plan infra-apply infra-destroy infra-export \
         bundle-validate bundle-deploy bundle-deploy-prod bundle-destroy \
         run-pipeline run-bronze run-silver run-gold \
         governance-setup governance-grants clean
 
 SHELL := /bin/bash
 ENV   ?= dev
+STACK ?= 20-platform
 
 help:  ## Show this help message
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-30s\033[0m %s\n", $$1, $$2}'
@@ -41,17 +42,23 @@ test-dq:  ## Run Data Quality expectation tests against pipeline event logs
 # ---------------------------------------------------------------------------
 # Terraform – Azure Infrastructure
 # ---------------------------------------------------------------------------
-infra-init:  ## Initialise Terraform for the target environment
-	cd infrastructure/envs/$(ENV) && terraform init
+infra-test:  ## Check the Terraform code offline (format, validate, tests)
+	infrastructure/scripts/test.sh
 
-infra-plan:  ## Show Terraform plan for the target environment
-	cd infrastructure/envs/$(ENV) && terraform plan -var-file=terraform.tfvars
+infra-init:  ## Initialise a stack (STACK=20-platform|30-workspace)
+	infrastructure/scripts/tf.sh $(ENV) $(STACK) init
 
-infra-apply:  ## Apply Terraform changes for the target environment
-	cd infrastructure/envs/$(ENV) && terraform apply -var-file=terraform.tfvars
+infra-plan:  ## Plan a stack for the target environment
+	infrastructure/scripts/tf.sh $(ENV) $(STACK) plan
 
-infra-destroy:  ## Destroy all Azure resources for the target environment (USE WITH CAUTION)
-	cd infrastructure/envs/$(ENV) && terraform destroy -var-file=terraform.tfvars
+infra-apply:  ## Apply the plan saved by infra-plan
+	infrastructure/scripts/tf.sh $(ENV) $(STACK) apply
+
+infra-destroy:  ## Destroy a stack (refused in production)
+	infrastructure/scripts/tf.sh $(ENV) $(STACK) destroy
+
+infra-export:  ## Hand the Terraform outputs to the Databricks bundle
+	infrastructure/scripts/export-bundle-vars.sh $(ENV) databricks
 
 # ---------------------------------------------------------------------------
 # Databricks Asset Bundles
