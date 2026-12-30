@@ -112,7 +112,7 @@ This writes the storage account, catalog and warehouse IDs where the bundle read
 - `tf.sh` refuses a plan that deletes or replaces storage, Key Vault, network, workspace, catalogs or schemas. Override with `ALLOW_DESTRUCTIVE=true` once you have read the plan.
 - `destroy` is refused when `is_production = true`.
 - Production storage, Key Vault and workspace carry a delete lock. To remove one on purpose, first apply `delete_locks_enabled = false`.
-- Deleted files can be recovered for 30 days (`soft_delete_retention_days`). ADLS Gen2 does not support blob versioning.
+- Deleted files can be recovered for 14 days (`soft_delete_retention_days`). A longer time also delays the [erasure of a cardholder](../governance/erasure_procedure.md). ADLS Gen2 does not support blob versioning.
 
 ## Checks
 

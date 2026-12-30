@@ -30,7 +30,7 @@ How to erase one cardholder from the platform (GDPR Article 17, CCPA).
 2. **Run the daily job once, then pause its schedule.** `make run-pipeline ENV=prod`. Every row must have reached Silver, because a row still on its way would come back later. The script stops if this is not the case.
 3. **Count and list.** `make erasure-check ENV=prod REQUEST=REQ-2027-014`. Nothing is changed. Keep the list of source files: it cannot be rebuilt after step 4.
 4. **Delete.** `make erasure-run ENV=prod REQUEST=REQ-2027-014`. The script deletes from raw, Bronze, quarantine and Silver, in this order. It rewrites the files that held the rows, and logs each step in `audit.erasure_log`. If it is interrupted, run it again.
-5. **Rewrite the source files** of the list without the rows, at the same path, starting with the oldest. If a lifecycle rule moved a file to the archive tier, bring it back to a readable tier first. ADLS Gen2 keeps a deleted or replaced file for the soft-delete period, 30 days by default (`soft_delete_retention_days`).
+5. **Rewrite the source files** of the list without the rows, at the same path, starting with the oldest. If a lifecycle rule moved a file to the archive tier, bring it back to a readable tier first. ADLS Gen2 keeps a deleted or replaced file for the soft-delete period, 14 days by default (`soft_delete_retention_days`).
 6. **Refresh Gold.** `make run-gold ENV=prod`.
 7. **Verify.** `make erasure-verify ENV=prod REQUEST=REQ-2027-014`. It must find no row, and as many cardholders in Gold as in Silver.
 8. **Resume the schedule.**
@@ -47,7 +47,7 @@ Two copies deserve attention:
 
 After step 4, no query on the current tables returns the rows. The old files still exist for a while, and an engineer could read them with time travel.
 
-With the default settings, the last copy disappears after about 38 days: 7 days of table history, up to 1 day for the maintenance, 30 days of soft delete. This is longer than one month. If your legal deadline is one month, lower `soft_delete_retention_days` first. The price is a shorter time to recover a file deleted by mistake.
+With the default settings, the last copy disappears after about 22 days: 7 days of table history, up to 1 day for the maintenance, 14 days of soft delete. The price is a shorter time to recover a file deleted by mistake. Raising `soft_delete_retention_days` delays every erasure by as much.
 
 The dropped temporary table holds only the card number. Unity Catalog removes its files after its own delay.
 
