@@ -3,44 +3,25 @@ Integration tests – verify end-to-end pipeline execution via Databricks SDK.
 
 Requires a live Azure Databricks workspace and a deployed DABs bundle.
 Set environment variables:
-  DATABRICKS_HOST, DATABRICKS_TOKEN,
+  DATABRICKS_HOST, an authentication supported by the SDK,
   DATABRICKS_PIPELINE_BRONZE_ID, DATABRICKS_PIPELINE_SILVER_ID,
   DATABRICKS_PIPELINE_GOLD_ID, DATABRICKS_SQL_WAREHOUSE_ID
 
 Run with:
   pytest tests/integration/test_pipeline_integration.py -v --timeout=600
 """
-import os
 import time
+
 import pytest
-
-try:
-    from databricks.sdk import WorkspaceClient
-    from databricks.sdk.service.pipelines import UpdateStateInfo
-
-    SDK_AVAILABLE = True
-except ImportError:
-    SDK_AVAILABLE = False
+from live import get_env, workspace_client
 
 POLL_INTERVAL_SECONDS = 30
-PIPELINE_TIMEOUT_SECONDS = 600
-
-
-def get_env(key: str) -> str:
-    val = os.environ.get(key)
-    if not val:
-        pytest.skip(f"Environment variable {key} not set")
-    return val
+PIPELINE_TIMEOUT_SECONDS = 1500
 
 
 @pytest.fixture(scope="session")
 def w():
-    if not SDK_AVAILABLE:
-        pytest.skip("databricks-sdk not installed")
-    return WorkspaceClient(
-        host=get_env("DATABRICKS_HOST"),
-        token=get_env("DATABRICKS_TOKEN"),
-    )
+    return workspace_client()
 
 
 def wait_for_pipeline(w, pipeline_id: str, timeout: int = PIPELINE_TIMEOUT_SECONDS) -> str:
@@ -50,9 +31,9 @@ def wait_for_pipeline(w, pipeline_id: str, timeout: int = PIPELINE_TIMEOUT_SECON
 
     while time.time() < deadline:
         update = w.pipelines.get_update(pipeline_id=pipeline_id, update_id=update_id)
-        state = update.update.state
-        if state in (UpdateStateInfo.COMPLETED, UpdateStateInfo.FAILED, UpdateStateInfo.CANCELED):
-            return state.value
+        state = update.update.state.value
+        if state in ("COMPLETED", "FAILED", "CANCELED"):
+            return state
         time.sleep(POLL_INTERVAL_SECONDS)
 
     pytest.fail(f"Pipeline {pipeline_id} timed out after {timeout}s")
@@ -68,7 +49,7 @@ class TestBronzeAutoLoaderIntegration:
         pipeline_id = get_env("DATABRICKS_PIPELINE_BRONZE_ID")
         pipeline = w.pipelines.get(pipeline_id=pipeline_id)
         catalog = pipeline.spec.catalog
-        target = pipeline.spec.target
+        target = pipeline.spec.schema
         result = w.statement_execution.execute_statement(
             warehouse_id=get_env("DATABRICKS_SQL_WAREHOUSE_ID"),
             statement=f"SELECT COUNT(*) FROM {catalog}.{target}.bronze_transactions",
@@ -80,7 +61,7 @@ class TestBronzeAutoLoaderIntegration:
         pipeline_id = get_env("DATABRICKS_PIPELINE_BRONZE_ID")
         pipeline = w.pipelines.get(pipeline_id=pipeline_id)
         catalog = pipeline.spec.catalog
-        target = pipeline.spec.target
+        target = pipeline.spec.schema
         # Quarantine table should exist (count may be 0 if all data is clean)
         result = w.statement_execution.execute_statement(
             warehouse_id=get_env("DATABRICKS_SQL_WAREHOUSE_ID"),
@@ -100,7 +81,7 @@ class TestSilverPipelineIntegration:
         pipeline_id = get_env("DATABRICKS_PIPELINE_SILVER_ID")
         pipeline = w.pipelines.get(pipeline_id=pipeline_id)
         catalog = pipeline.spec.catalog
-        target = pipeline.spec.target
+        target = pipeline.spec.schema
         result = w.statement_execution.execute_statement(
             warehouse_id=get_env("DATABRICKS_SQL_WAREHOUSE_ID"),
             statement=(
@@ -115,7 +96,7 @@ class TestSilverPipelineIntegration:
         pipeline_id = get_env("DATABRICKS_PIPELINE_SILVER_ID")
         pipeline = w.pipelines.get(pipeline_id=pipeline_id)
         catalog = pipeline.spec.catalog
-        target = pipeline.spec.target
+        target = pipeline.spec.schema
         result = w.statement_execution.execute_statement(
             warehouse_id=get_env("DATABRICKS_SQL_WAREHOUSE_ID"),
             statement=(
@@ -137,19 +118,19 @@ class TestGoldPipelineIntegration:
         pipeline_id = get_env("DATABRICKS_PIPELINE_GOLD_ID")
         pipeline = w.pipelines.get(pipeline_id=pipeline_id)
         catalog = pipeline.spec.catalog
-        target = pipeline.spec.target
+        target = pipeline.spec.schema
         result = w.statement_execution.execute_statement(
             warehouse_id=get_env("DATABRICKS_SQL_WAREHOUSE_ID"),
-            statement=f"SELECT COUNT(*) FROM {catalog}.{target}.daily_transaction_summary",
+            statement=f"SELECT COUNT(*) FROM {catalog}.{target}.daily_fraud_summary",
         )
         count = int(result.result.data_array[0][0])
-        assert count > 0, "daily_transaction_summary Gold table is empty"
+        assert count > 0, "daily_fraud_summary Gold table is empty"
 
     def test_gold_customer_360_non_empty(self, w):
         pipeline_id = get_env("DATABRICKS_PIPELINE_GOLD_ID")
         pipeline = w.pipelines.get(pipeline_id=pipeline_id)
         catalog = pipeline.spec.catalog
-        target = pipeline.spec.target
+        target = pipeline.spec.schema
         result = w.statement_execution.execute_statement(
             warehouse_id=get_env("DATABRICKS_SQL_WAREHOUSE_ID"),
             statement=f"SELECT COUNT(*) FROM {catalog}.{target}.customer_360",

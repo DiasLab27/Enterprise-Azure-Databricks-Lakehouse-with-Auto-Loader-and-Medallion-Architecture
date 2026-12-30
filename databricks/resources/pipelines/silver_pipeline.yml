@@ -3,9 +3,9 @@ resources:
     silver_pipeline:
       name: "[${bundle.target}] Silver Transformation Pipeline"
       libraries:
-        - notebook:
+        - file:
             path: ../../src/silver/transform.py
-      target: silver_${var.schema_prefix}
+      schema: silver_${var.schema_prefix}
       catalog: ${var.catalog_name}
       clusters:
         - label: default
@@ -20,6 +20,5 @@ resources:
         pipeline_layer: silver
       edition: ADVANCED
       continuous: false
-      development: ${bundle.target != 'prod'}
       channel: CURRENT
       photon: false

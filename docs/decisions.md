@@ -24,9 +24,9 @@ Use **Databricks Auto Loader** (`spark.readStream.format("cloudFiles")`) with
 
 ### Consequences
 - **Incremental processing**: Auto Loader checkpoints which files have been processed – zero re-ingestion
-- **Schema evolution**: `rescue` mode puts unexpected CSV columns in `_rescued_data` instead of failing
+- **Schema evolution**: the rescue column keeps unexpected CSV columns in `_rescued_data`
 - **DLT native**: Auto Loader is natively compatible with `@dlt.table` streaming decorators
-- **CSV specifics**: `header = true` and `mode = PERMISSIVE` allow malformed rows to be captured rather than aborting
+- **CSV specifics**: with an explicit schema, the rescue column must be requested with `rescuedDataColumn`
 - **Future upgrade path**: Switching to Event Grid file notifications (`cloudFiles.useNotifications=true`) requires no code change, only config
 
 ---
@@ -41,8 +41,8 @@ The organisation already uses Azure DevOps for all project management and CI/CD.
 pipeline must deploy DABs bundles automatically on merge to main.
 
 ### Decision
-Use **Azure Pipelines** (`azure-pipelines.yml`) with a 4-stage pipeline:
-Validate → Deploy Dev → Integration Test → Deploy Prod.
+Use **Azure Pipelines** (`azure-pipelines.yml`): Validate → Dev → Staging → Prod. Dev and Staging
+are deployed, run and tested before the next stage.
 
 ### Alternatives Considered
 | Alternative | Rejected Reason |
@@ -52,9 +52,9 @@ Validate → Deploy Dev → Integration Test → Deploy Prod.
 | Azure DevOps Release Pipelines | Classic (non-YAML) pipelines are deprecated; YAML preferred |
 
 ### Consequences
-- Approval gate on the `prod` environment enforces change management
+- Approval gates on the `data-staging` and `data-prod` environments enforce change management
 - Test results and coverage published natively in Azure DevOps
-- `DATABRICKS_TOKEN` stored as a secret variable group – never in code
+- Sign-in uses workload identity federation: no Databricks token or password is stored
 - CI runs unit tests on every PR; integration tests run only after dev deploy
 
 ---
@@ -119,8 +119,8 @@ of `amt`. No currency column exists in the source; no exchange-rate lookup is ne
 **Status**: Accepted
 
 ### Context
-Cluster configurations need to reference the service principal client secret for ADLS
-Gen2 OAuth access. Secrets must not be in plain text in any YAML or code file.
+The Gold pipeline needs the key of the card token. Storage access needs no secret: it goes
+through Unity Catalog and a managed identity. Secrets must not be in plain text in any YAML or code file.
 
 ### Decision
 Use **Databricks secret scope backed by Azure Key Vault** (`databricks_secret_scope`
@@ -131,10 +131,9 @@ with `keyvault_metadata`).
 |---|---|
 | Databricks native secret scope | Not backed by Azure RBAC – harder to audit and rotate |
 | Hard-coded in cluster YAML | Catastrophic security risk |
-| Azure Managed Identity | Supported on Premium but requires specific cluster node type configs |
 
 ### Consequences
-- Secrets referenced as `{{secrets/lakehouse-scope/sp-client-secret}}` in cluster YAML
+- The key is referenced as `{{secrets/lakehouse-scope/card-token-key}}` in the pipeline YAML
 - Secret rotation in Key Vault is instantly reflected in Databricks
 - Requires `premium` Databricks SKU (already required for Unity Catalog)
 
@@ -234,7 +233,7 @@ The source CSV contains multiple high-risk PII fields: `first`, `last`, `street`
 Apply a **PII reduction** pattern in Silver:
 1. Drop `first`, `last`, `street`, `zip` – replaced by `cardholder_name = first + last` (less granular)
 2. Drop `dob` – replaced by `age_years = floor(days_since_dob / 365.25)` (less identifying)
-3. Retain `cc_num` as the cardholder key but apply a **Unity Catalog column mask** (`************XXXX`) for non-DE roles
+3. Retain `cc_num` as the cardholder key in Silver but apply a **Unity Catalog column mask** (`************XXXX`) for non-DE roles
 4. Apply a column mask on `cardholder_name` for non-analyst roles
 
 ### Consequences
@@ -242,3 +241,53 @@ Apply a **PII reduction** pattern in Silver:
 - Analysts can query Silver with masked identifiers
 - Data engineers have full access for debugging and reprocessing
 - GDPR right-to-erasure can be executed by deleting rows matching `cc_num` in Silver and re-triggering Gold
+
+---
+
+## ADR-010 – Card token in Gold
+
+**Date**: 2026-12-30  
+**Status**: Accepted
+
+### Context
+`cardholder_360` held the full card number, protected by a mask only. Gold has the widest access.
+
+### Decision
+Replace the card number with a **keyed hash** in the Gold pipeline. The key comes from the secret scope.
+
+### Alternatives Considered
+| Alternative | Rejected Reason |
+|---|---|
+| Mask only | The number is still stored, and one wrong grant reveals it |
+| Hash without a key | Card numbers are few enough to be tried one by one |
+| External token service | Stronger, but one more service to operate. Possible later |
+
+### Consequences
+- Gold holds no card number and no name
+- Indicators can still be joined by cardholder
+- The key must be saved: a new key gives new tokens
+- The pipeline identity must belong to `data-engineering`, otherwise it reads masked numbers
+
+---
+
+## ADR-011 – The most recent file wins
+
+**Date**: 2026-12-30  
+**Status**: Accepted
+
+### Context
+Two versions of a transaction were ordered by transaction time. A correction usually keeps
+the same time, so the result was not predictable.
+
+### Decision
+Order the versions by **file modification time**, then by transaction time.
+
+### Alternatives Considered
+| Alternative | Rejected Reason |
+|---|---|
+| Load time | Identical for all files after a full refresh |
+| Version number in the source | Best option, but the source has none |
+
+### Consequences
+- A correction sent in a later file is always applied
+- An old file that is sent again counts as the most recent

@@ -46,57 +46,34 @@ shopping_pos, travel
 ## Layer 1 – Bronze (Auto Loader Ingestion)
 
 **Pipeline**: `bronze_pipeline` → `databricks/src/bronze/ingest.py`  
-**Target table**: `{catalog}.bronze_main.bronze_transactions`  
-**Mode**: Streaming (Auto Loader trigger)
+**Mode**: Streaming tables, started once a day (only new files are loaded)  
+**Partitioning**: `year`, `month`
 
 ```
-ADLS Gen2  abfss://bronze/.../raw/credit_card_transactions/
-              │
-              ▼  Auto Loader (cloudFiles)
-┌─────────────────────────────────────────────┐
-│  raw_transactions  (streaming DLT view)      │
-│                                              │
-│  cloudFiles options:                         │
-│    format              = csv                 │
-│    header              = true                │
-│    schemaLocation = .../_checkpoints/bronze/ │
-│    schemaEvolutionMode = rescue              │
-│    includeExistingFiles = true               │
-│                                              │
-│  Added columns:                              │
-│    _ingest_ts   (TIMESTAMP – audit)          │
-│    _source_file (STRING – file path)         │
-│    year / month (partition columns)          │
-│                                              │
-│  Dropped:                                    │
-│    "Unnamed: 0" (pandas row-index)           │
-└─────────────────────────────────────────────┘
-              │
-              ▼  DLT Expectations
-┌─────────────────────────────────────────────┐
-│  bronze_transactions  (managed Delta table)  │
-│  Partitioned by: year, month                 │
-│                                              │
-│  expect_or_drop: trans_num IS NOT NULL       │
-│  expect_or_drop: cc_num IS NOT NULL          │
-│  expect (warn):  amt >= 0                    │
-│  expect (warn):  is_fraud IN (0, 1)          │
-│  expect (warn):  gender IN ('M', 'F')        │
-│  expect (warn):  category in valid set (14)  │
-│                                              │
-│  Normalisation applied:                      │
-│    category  → LOWER + TRIM                  │
-│    state     → UPPER + TRIM                  │
-│    gender    → UPPER + TRIM                  │
-└─────────────────────────────────────────────┘
-              │
-              ▼  Rows failing trans_num IS NULL OR cc_num IS NULL
-┌─────────────────────────────────────────────┐
-│  bronze_transactions_quarantine              │
-│  + _quarantine_reason = "missing_primary_key"│
-│  + _quarantine_ts                            │
-└─────────────────────────────────────────────┘
+ADLS Gen2  abfss://bronze@{account}/raw/credit_card_transactions/
+        │
+        ▼  Auto Loader (explicit schema, checkpoint managed by the pipeline)
+raw_transactions
+        + _ingest_ts, _source_file, _source_file_ts, _rescued_data, year, month
+        │
+        ├──▶  all blocking rules respected  ──▶  bronze_transactions
+        │                                        category lower, state and gender upper
+        │
+        └──▶  at least one rule broken      ──▶  bronze_transactions_quarantine
+                                                 + _quarantine_reason (names of the rules)
 ```
+
+### Data Quality rules (Bronze)
+
+| Rule | Condition | Action |
+|---|---|---|
+| `valid_trans_num` | `trans_num IS NOT NULL` | Drop + quarantine, blocks a release |
+| `valid_cc_num` | `cc_num IS NOT NULL` | Drop + quarantine, blocks a release |
+| `positive_amount` | `amt` present and above 0 | Drop + quarantine |
+| `valid_timestamp` | Transaction time can be read | Drop + quarantine |
+| `valid_is_fraud` | `is_fraud IN (0, 1)` | Counted in the event log |
+| `valid_gender` | `gender IN ('M', 'F')` | Counted in the event log |
+| `valid_category` | One of the 14 categories | Counted in the event log |
 
 ### Auto Loader vs. `spark.read.csv` comparison
 
@@ -160,7 +137,7 @@ bronze_transactions (streaming via Delta read)
 │  silver_transactions  (streaming Delta table)    │
 │  Partitioned by: transaction_date                │
 │  Key: trans_num                                  │
-│  Sequence: transaction_ts (latest wins)          │
+│  Sequence: file time, then transaction time │
 │                                                  │
 │  Column mask applied at query time:              │
 │    cc_num         → ************XXXX (non-DE)    │
@@ -203,7 +180,7 @@ silver_transactions (all rows)
 
 ### Gold Table 2 – `cardholder_360`
 
-**Granularity**: per `cc_num`
+**Granularity**: per cardholder, identified by `card_token`
 
 ```
 silver_transactions (all rows)
@@ -211,7 +188,7 @@ silver_transactions (all rows)
         ▼  GROUP BY cc_num
 ┌──────────────────────────────────────┐
 │  cardholder_360                      │
-│  cc_num          (masked non-DE)     │
+│  card_token  (keyed hash of cc_num)  │
 │  total_transactions                  │
 │  total_spend_usd                     │
 │  avg_spend_usd                       │
@@ -272,7 +249,7 @@ silver_transactions (all rows)
 ```
 Azure DevOps pipeline (azure-pipelines.yml)
     │
-    ▼  databricks bundle deploy -t prod
+    ▼  databricks bundle deploy, Dev then Staging then Prod
 
 Databricks Job: main_lakehouse_workflow
     │
@@ -288,6 +265,7 @@ Databricks Job: main_lakehouse_workflow
 
 **Schedule**: Daily at 02:00 UTC  
 **Max concurrent runs**: 1  
+**Retries**: 2 per layer, 5 minutes apart  
 **Failure alert**: `data-engineering-alerts@company.com`
 
 ---
@@ -296,11 +274,11 @@ Databricks Job: main_lakehouse_workflow
 
 ```
 ADLS Gen2 abfss://bronze/raw/credit_card_transactions/
-  └─▶ raw_transactions                    (Auto Loader streaming view – 24 cols)
+  └─▶ raw_transactions                    (Auto Loader streaming table)
         └─▶ bronze_transactions            (Bronze Delta table, DQ enforced, partitioned year/month)
-              └─▶ bronze_transactions_quarantine  (dead-letter – null trans_num or cc_num)
+              └─▶ bronze_transactions_quarantine  (rows that break a blocking rule)
               └─▶ silver_transactions             (SCD Type 1 on trans_num, PII reduced)
                     └─▶ daily_fraud_summary        (Gold – daily fraud KPIs by category/state)
-                    └─▶ cardholder_360             (Gold – per-PAN lifetime value + risk segment)
+                    └─▶ cardholder_360             (Gold – per-cardholder value + risk segment)
                     └─▶ merchant_performance       (Gold – per-merchant fraud rate + revenue)
 ```

@@ -3,9 +3,9 @@ resources:
     bronze_pipeline:
       name: "[${bundle.target}] Bronze Auto Loader Ingestion Pipeline"
       libraries:
-        - notebook:
+        - file:
             path: ../../src/bronze/ingest.py
-      target: bronze_${var.schema_prefix}
+      schema: bronze_${var.schema_prefix}
       catalog: ${var.catalog_name}
       clusters:
         - label: default
@@ -18,12 +18,9 @@ resources:
         schema_name: bronze_${var.schema_prefix}
         adls_account_name: ${var.adls_account_name}
         adls_bronze_container: ${var.adls_container_bronze}
-        adls_source_path: "abfss://${var.adls_container_bronze}@${var.adls_account_name}.dfs.core.windows.net/raw/transactions/"
-        checkpoint_path: "abfss://${var.adls_container_bronze}@${var.adls_account_name}.dfs.core.windows.net/_checkpoints/bronze/"
+        adls_source_path: "abfss://${var.adls_container_bronze}@${var.adls_account_name}.dfs.core.windows.net/raw/credit_card_transactions/"
         pipeline_layer: bronze
       edition: ADVANCED
-      # Bronze uses continuous mode to pick up Auto Loader file arrivals as they land
       continuous: false
-      development: ${bundle.target != 'prod'}
       channel: CURRENT
       photon: false

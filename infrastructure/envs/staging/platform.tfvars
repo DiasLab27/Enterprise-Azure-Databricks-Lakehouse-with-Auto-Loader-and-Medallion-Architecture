@@ -22,8 +22,7 @@ data_lake = {
 }
 
 key_vault = {
-  # clusters.yml reads {{secrets/lakehouse-scope/...}}, which only a secret scope provides.
-  # Move to "unity_catalog" once that cluster stops using a service principal secret.
+  # gold_pipeline.yml reads {{secrets/lakehouse-scope/card-token-key}}, which only a secret scope provides.
   integration                   = "secret_scope"
   secrets_officer_principal_ids = {} # label => Entra object ID of the group that manages secrets
 }

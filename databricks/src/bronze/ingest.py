@@ -9,11 +9,11 @@ Source: credit_card_transactions.csv (1.3M rows, 24 columns)
   Key fields: trans_num (PK), cc_num (cardholder PII), amt, is_fraud flag,
               trans_date_trans_time, merchant, category, state
 
-Key Auto Loader advantages over spark.read.csv:
-  - Automatic file discovery with change-data capture on ADLS Gen2
-  - Schema inference + schema evolution with mergeSchema
-  - Checkpointing ensures exactly-once file processing across runs
-  - Scales to millions of files without listing overhead (file notification mode)
+Why Auto Loader and not spark.read.csv:
+  - Only new files are loaded at each run
+  - The pipeline manages the checkpoint, so a restart does not load a file twice
+  - Unexpected columns are kept in _rescued_data
+Records that break a blocking rule go to a quarantine table with the reason.
 """
 import dlt
 from pyspark.sql import functions as F
@@ -32,10 +32,6 @@ from pyspark.sql.types import (
 ADLS_SOURCE_PATH = spark.conf.get(
     "adls_source_path",
     "abfss://bronze@lakehousestorage.dfs.core.windows.net/raw/credit_card_transactions/",
-)
-CHECKPOINT_PATH = spark.conf.get(
-    "checkpoint_path",
-    "abfss://bronze@lakehousestorage.dfs.core.windows.net/_checkpoints/bronze/",
 )
 
 # Explicit schema prevents inference cost on every trigger and enforces contract.
@@ -76,6 +72,23 @@ _VALID_CATEGORIES = (
 )
 
 
+# Blocking rules: a row that breaks one of them goes to quarantine, with the rule names.
+# Each expression must be true or false, never NULL.
+BLOCKING_RULES = {
+    "valid_trans_num": "trans_num IS NOT NULL",
+    "valid_cc_num":    "cc_num IS NOT NULL",
+    "positive_amount": "amt IS NOT NULL AND amt > 0",
+    "valid_timestamp": "try_to_timestamp(trans_date_trans_time, 'yyyy-MM-dd HH:mm:ss') IS NOT NULL",
+}
+
+# Warning rules: the row continues, the violation is counted in the event log.
+WARNING_RULES = {
+    "valid_is_fraud": "is_fraud IN (0, 1)",
+    "valid_gender":   "gender IN ('M', 'F')",
+    "valid_category": f"category IN ({_VALID_CATEGORIES})",
+}
+
+
 # ---------------------------------------------------------------------------
 # Step 1 – Auto Loader streaming source (raw, no expectations)
 # ---------------------------------------------------------------------------
@@ -86,27 +99,25 @@ _VALID_CATEGORIES = (
         "quality": "bronze",
         "pipelines.autoOptimize.managed": "true",
         "delta.autoOptimize.optimizeWrite": "true",
+        "delta.autoOptimize.autoCompact": "true",
     },
 )
 def raw_transactions():
     return (
         spark.readStream.format("cloudFiles")
-        # -- Auto Loader options -----------------------------------------------
+        # The pipeline manages the schema location and the checkpoint.
         .option("cloudFiles.format", "csv")
-        .option("cloudFiles.schemaLocation", CHECKPOINT_PATH)
-        .option("cloudFiles.inferColumnTypes", "false")   # use explicit schema
-        .option("cloudFiles.schemaEvolutionMode", "rescue")  # new cols → _rescued_data
-        .option("cloudFiles.useNotifications", "false")   # directory listing mode
         .option("cloudFiles.includeExistingFiles", "true")
-        # -- CSV options -------------------------------------------------------
         .option("header", "true")
         .option("multiLine", "false")
-        .option("mode", "PERMISSIVE")
+        # With an explicit schema, the rescue column must be requested by name.
+        .option("rescuedDataColumn", "_rescued_data")
         .schema(RAW_SCHEMA)
         .load(ADLS_SOURCE_PATH)
-        # -- Audit columns -----------------------------------------------------
         .withColumn("_ingest_ts", F.current_timestamp())
         .withColumn("_source_file", F.col("_metadata.file_path"))
+        # Used by Silver to decide which version of a transaction is the latest.
+        .withColumn("_source_file_ts", F.col("_metadata.file_modification_time"))
         .withColumn("year", F.year(F.current_date()))
         .withColumn("month", F.month(F.current_date()))
         # Drop the pandas row-index column (no analytical value)
@@ -119,7 +130,7 @@ def raw_transactions():
 # ---------------------------------------------------------------------------
 @dlt.table(
     name="bronze_transactions",
-    comment="Validated Bronze credit card transactions with DLT expectations enforced. "
+    comment="Validated credit card transactions with data quality rules enforced. "
     "Violations are tracked in the DLT event log.",
     partition_cols=["year", "month"],
     table_properties={
@@ -129,19 +140,11 @@ def raw_transactions():
         "delta.autoOptimize.autoCompact": "true",
     },
 )
-@dlt.expect_or_drop("valid_trans_num", "trans_num IS NOT NULL")
-@dlt.expect_or_drop("valid_cc_num",    "cc_num IS NOT NULL")
-@dlt.expect("non_negative_amount",     "amt >= 0")
-@dlt.expect("valid_is_fraud",          "is_fraud IN (0, 1)")
-@dlt.expect("valid_gender",            "gender IN ('M', 'F')")
-@dlt.expect("valid_category",          f"category IN ({_VALID_CATEGORIES})")
+@dlt.expect_all_or_drop(BLOCKING_RULES)
+@dlt.expect_all(WARNING_RULES)
 def bronze_transactions():
     return (
         dlt.read_stream("raw_transactions")
-        .withColumn(
-            "amt",
-            F.when(F.col("amt").isNull(), F.lit(0.0)).otherwise(F.col("amt")),
-        )
         .withColumn("category", F.lower(F.trim(F.col("category"))))
         .withColumn("state",    F.upper(F.trim(F.col("state"))))
         .withColumn("gender",   F.upper(F.trim(F.col("gender"))))
@@ -150,18 +153,21 @@ def bronze_transactions():
 
 
 # ---------------------------------------------------------------------------
-# Step 3 – Quarantine table for records failing hard expectations
+# Step 3 – Quarantine table: every row dropped by step 2, with the reason
 # ---------------------------------------------------------------------------
 @dlt.table(
     name="bronze_transactions_quarantine",
-    comment="Records with missing primary keys (trans_num or cc_num) stored for "
-    "manual review or reprocessing.",
+    comment="Records that break at least one blocking rule, stored with the rule names "
+    "for manual review or reprocessing.",
     table_properties={"quality": "quarantine"},
 )
 def bronze_transactions_quarantine():
+    broken_rules = [
+        F.when(~F.expr(rule), F.lit(name)) for name, rule in BLOCKING_RULES.items()
+    ]
     return (
         dlt.read_stream("raw_transactions")
-        .where("trans_num IS NULL OR cc_num IS NULL")
-        .withColumn("_quarantine_reason", F.lit("missing_primary_key"))
+        .withColumn("_quarantine_reason", F.concat_ws(", ", *broken_rules))
+        .where("_quarantine_reason <> ''")
         .withColumn("_quarantine_ts", F.current_timestamp())
     )

@@ -6,6 +6,9 @@
 
 SHELL := /bin/bash
 ENV   ?= dev
+# Same names as the targets of databricks/bundle.yml
+CATALOG = $(if $(filter prod,$(ENV)),lakehouse_catalog,lakehouse_catalog_$(ENV))
+PREFIX  = $(if $(filter prod,$(ENV)),main,$(ENV))
 STACK ?= 20-platform
 
 help:  ## Show this help message
@@ -17,13 +20,11 @@ help:  ## Show this help message
 install:  ## Install all Python dependencies (including dev extras)
 	pip install -e ".[dev]"
 
-lint:  ## Run ruff linter and formatter check
-	ruff check databricks/src tests
-	ruff format --check databricks/src tests
+lint:  ## Run ruff linter
+	ruff check databricks/src tests scripts
 
-format:  ## Auto-fix linting issues and format code
-	ruff check --fix databricks/src tests
-	ruff format databricks/src tests
+format:  ## Auto-fix linting issues
+	ruff check --fix databricks/src tests scripts
 
 # ---------------------------------------------------------------------------
 # Tests
@@ -95,10 +96,10 @@ run-gold:  ## Trigger only the Gold aggregation pipeline
 # Governance
 # ---------------------------------------------------------------------------
 governance-setup:  ## Apply Unity Catalog setup SQL
-	databricks sql execute --file governance/unity_catalog_setup.sql
+	python scripts/apply_sql.py governance/unity_catalog_setup.sql --catalog $(CATALOG) --prefix $(PREFIX)
 
 governance-grants:  ## Apply RBAC grants SQL
-	databricks sql execute --file governance/grants.sql
+	python scripts/apply_sql.py governance/grants.sql --catalog $(CATALOG) --prefix $(PREFIX)
 
 # ---------------------------------------------------------------------------
 # Azure DevOps helpers

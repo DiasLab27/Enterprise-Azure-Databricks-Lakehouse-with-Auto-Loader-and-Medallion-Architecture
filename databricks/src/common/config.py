@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
-from typing import Dict, Optional
 
 
 @dataclass
@@ -21,10 +20,10 @@ class PipelineConfig:
     silver_schema: str
     gold_schema: str
     pipeline_layer: str
-    extra: Dict[str, str] = field(default_factory=dict)
+    extra: dict[str, str] = field(default_factory=dict)
 
     @classmethod
-    def from_spark_conf(cls, spark) -> "PipelineConfig":
+    def from_spark_conf(cls, spark) -> PipelineConfig:
         def get(key: str, default: str = "") -> str:
             try:
                 return spark.conf.get(key)

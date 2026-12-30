@@ -30,7 +30,7 @@ Use the Kaggle download as the raw input source.
 
 At a high level, both implementations ingest raw transaction files, apply data quality controls, standardize and enrich the data, then publish analytics-ready fraud and performance datasets.
 
-- **Bronze** captures raw credit card transaction records with schema enforcement, audit columns, and quarantine handling for bad primary keys.
+- **Bronze** captures raw credit card transaction records with schema enforcement, audit columns, and quarantine handling for unusable rows, with the reason.
 - **Silver** applies business-ready transformation logic such as timestamp parsing, PII reduction, deduplication with **SCD Type 1**, fraud labeling, cardholder enrichment, and geographic distance calculation between customer and merchant.
 - **Gold** produces curated analytical outputs including:
   - `daily_fraud_summary`
@@ -43,7 +43,7 @@ These Gold datasets are designed for downstream BI, fraud analytics, risk monito
 
 The two repositories implement the same lakehouse pattern with cloud-native differences:
 
-- **AWS** uses **S3**, **IAM**, **Terraform**, **Unity Catalog**, and Databricks workflows with batch CSV ingestion.
+- **AWS** uses **S3**, **IAM**, **Terraform**, **Unity Catalog**, **Auto Loader**, **GitHub Actions** and Databricks workflows.
 - **Azure** uses **ADLS Gen2**, **Azure RBAC**, **Azure DevOps**, **Terraform**, **Unity Catalog**, and **Auto Loader** for incremental CSV ingestion.
 
 This shows the ability to design consistent data platforms across clouds while adapting to each provider's identity model, storage primitives, CI/CD tooling, and security patterns.
@@ -67,7 +67,7 @@ This repo is intentionally broader than ETL code. It demonstrates:
 - **Unity Catalog** for centralized governance and access control
 - **Databricks Asset Bundles** for code-first deployment of jobs, clusters, and pipelines
 - **Databricks Workflows** for orchestration across Bronze, Silver, and Gold
-- **Auto Loader** in the Azure implementation for scalable incremental ingestion
+- **Auto Loader** for scalable incremental ingestion
 
 ## Stack
 
@@ -88,7 +88,6 @@ This repo is intentionally broader than ETL code. It demonstrates:
 
 **Cloud and infrastructure**
 
-- AWS: S3, IAM, Terraform
 - Azure: ADLS Gen2, Azure RBAC, Azure DevOps, Terraform
 
 **Engineering practices**

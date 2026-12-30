@@ -14,9 +14,9 @@ variables:
   adls_container_bronze:
     description: ADLS Gen2 container for Bronze raw data
     default: bronze
-  service_principal_id:
-    description: Azure Service Principal (App) client ID for cluster auth
-    default: ""
+  secret_scope:
+    description: Secret scope that holds card-token-key
+    default: lakehouse-scope
 
 targets:
   dev:
@@ -35,12 +35,17 @@ targets:
     variables:
       catalog_name: lakehouse_catalog_staging
       schema_prefix: staging
-      adls_account_name: lakehousestoragestageing
+      adls_account_name: lakehousestoragestaging
 
   prod:
     mode: production
     workspace:
       host: https://adb-prod.azuredatabricks.net
+      # Folder of the deployment identity: nobody else can change the production code
+      root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}
+    permissions:
+      - level: CAN_MANAGE
+        group_name: data-engineering
     variables:
       catalog_name: lakehouse_catalog
       schema_prefix: main

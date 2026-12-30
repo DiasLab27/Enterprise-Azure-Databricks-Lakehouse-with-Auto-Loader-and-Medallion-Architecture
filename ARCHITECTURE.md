@@ -23,18 +23,18 @@ A card issuer receives a transaction file every day. Fraud, risk and business te
 
 ![Platform architecture: a daily card transaction file lands in ADLS Gen2, flows through Bronze, Silver and Gold pipelines on Databricks, and serves four user groups under Unity Catalog](docs/diagrams/platform-architecture.png)
 
-**In plain words.** The original file is kept. Every row is checked: a row without a transaction ID or a card number goes to quarantine. Good rows are cleaned, enriched and deduplicated, and part of the personal data is removed. Then three tables answer the business questions. Each team sees only what its role allows.
+**In plain words.** The original file is kept. Every row is checked: a row without an ID, a card number, a valid amount or a valid date goes to quarantine. Good rows are cleaned, enriched and deduplicated, and part of the personal data is removed. Then three tables answer the business questions. Each team sees only what its role allows.
 
 **For a technical reader**
 
 | Part | Responsibility |
 |---|---|
-| ADLS Gen2 | One container per layer, geo-redundant storage, TLS 1.2 |
+| ADLS Gen2 | One container per layer, reached through private endpoints, copied to a second region in production |
 | Auto Loader | Loads only new files, keeps unexpected columns in a rescue column |
-| Bronze pipeline | Two blocking checks, four warnings, quarantine table |
+| Bronze pipeline | Four blocking checks, three warnings, quarantine table with the reason |
 | Silver pipeline | Dates, age, customer to merchant distance, `APPLY CHANGES` on the transaction ID |
 | Gold pipeline | `daily_fraud_summary`, `cardholder_360`, `merchant_performance` |
-| Unity Catalog | Four groups, masks on card number and name, audit schema |
+| Unity Catalog | Four groups, masks on card number and name in Silver, audit schema |
 | Terraform and bundles | Terraform for the foundations, bundles for pipelines and jobs |
 
 The code uses the names Delta Live Tables, Databricks Asset Bundles and `APPLY CHANGES`. Databricks now calls them Lakeflow Spark Declarative Pipelines, Declarative Automation Bundles and Auto CDC.
@@ -43,7 +43,7 @@ The code uses the names Delta Live Tables, Databricks Asset Bundles and `APPLY C
 
 ![Top: Auto Loader compares the folder with its checkpoint and loads only the new file. Bottom: Azure DevOps validates, deploys to Dev, tests, then deploys to Prod after approval](docs/diagrams/ingestion-and-release.png)
 
-Auto Loader remembers the files it has read, so a restart does not load them again. The code follows the same idea of control: nothing reaches production before it has run and been tested on Dev.
+Auto Loader remembers the files it has read, so a restart does not load them again. The code follows the same idea of control: nothing reaches production before it has run and been tested on Dev and Staging.
 
 ## 3. Why these choices
 
@@ -62,10 +62,10 @@ Auto Loader remembers the files it has read, so a restart does not load them aga
 
 | Choice | Why | Limit and proof needed |
 |---|---|---|
-| Quarantine with a reason | A rejected row can be explained and corrected | Covers missing keys only. Rejected amounts are not stored there yet |
-| One row per transaction ID | A repeated row is not counted twice | The transaction time decides which row wins. A correction with the same time needs a load version |
+| Quarantine with a reason | A rejected row can be explained and corrected | Rejected rows need an owner who reviews them |
+| One row per transaction ID | A repeated row is not counted twice, and a correction in a later file replaces the first version | An old file sent again counts as the most recent |
 | Gold recomputed in full | A correction in Silver reaches every indicator | Cost grows with history |
-| Each layer waits for the previous one | No indicator computed on a failed load | Automatic retries are not configured yet |
+| Each layer waits for the previous one | No indicator computed on a failed load. Two retries, five minutes apart | Alert addresses are placeholders |
 | Checkpoint and rescue column | Safe restart, and a new source column is not lost | Rescued data needs an alert and an owner |
 
 ### Cost
@@ -77,7 +77,7 @@ No cost is given, because none was measured. These are the levers present in the
 | Daily run instead of always on | Compute is paid during the run only | Data is up to one day old |
 | Spot machines with fallback | Lower price, and the work continues if spot capacity disappears | An interruption makes the run longer |
 | Cluster stops after 30 idle minutes | No payment for a forgotten cluster | A shorter delay may be enough |
-| Raw files move to cheaper storage after 90 and 365 days | History is kept at a lower price | Reading archived files takes time. The second-region copy also has a price |
+| Raw files move to cheaper storage after 90 days in production | History is kept at a lower price | Reading old files has a price. So does the second-region copy |
 
 ### Optimisation
 
@@ -93,7 +93,9 @@ No cost is given, because none was measured. These are the levers present in the
 | Choice | Why | Limit and proof needed |
 |---|---|---|
 | Five personal fields dropped in Silver | Data that is absent cannot leak | Bronze and raw files still hold them, with restricted access |
-| Masks applied by the catalogue | The rule follows the table, not the dashboard | The card number is still stored. Replacing it with a token would be stronger |
+| Token instead of the card number in Gold | The widest audience never has access to a table that holds the number | The key must be saved. A new key gives new tokens |
+| Masks applied by the catalogue in Silver | The rule follows the table, not the dashboard | The pipeline identity must be in the engineers group, or it reads masked numbers |
+| No password in delivery | Short-lived identities cannot be stolen from the settings | Trust rules to be created in each environment |
 | Access by group | Rights follow the role | To be tested with real users of each group |
 
 ## 4. What I considered and did not choose
@@ -103,7 +105,7 @@ No cost is given, because none was measured. These are the levers present in the
 | Hand-written Spark jobs | Checks, dependencies and restarts must be built by hand | Very specific processing that declarative pipelines do not support |
 | Always-on streaming | One file a day does not justify permanent compute | Events that arrive all day and decisions in minutes |
 | Full history of each transaction (SCD Type 2) | Reports need the correct state, not each version | An audit that must show every change |
-| Plain batch read of the folder | Reads all files at each run. The [AWS version](https://github.com/DiasLab27/Production-Grade-AWS-Databricks-Lakehouse-for-Fraud-Analytics) uses it | A small folder that is fully replaced each time |
+| Plain batch read of the folder | Reads all files at each run. | A small folder that is fully replaced each time |
 | GitHub Actions | Azure DevOps offers approvals close to the Azure environment | A team already working on GitHub |
 
 Full reasoning: [decision records](docs/decisions.md)
@@ -112,11 +114,10 @@ Full reasoning: [decision records](docs/decisions.md)
 
 | Extension | What it adds | Condition |
 |---|---|---|
-| Rebuilt infrastructure | Four separate Terraform stacks, private endpoints, access without stored secrets, budget and monitoring | Written on the branch [`feat/databricks-infra-framework`](https://github.com/DiasLab27/Enterprise-Azure-Databricks-Lakehouse-with-Auto-Loader-and-Medallion-Architecture/tree/feat/databricks-infra-framework), to be reviewed and merged |
 | File notifications | No folder listing | A large number of files |
 | Fraud model | A score for each transaction, trained on Silver and tracked in MLflow | Enough recent labelled fraud, and a team that acts on the score |
 | Streaming path | Alerts in minutes | A clear use for the alert and an on-call team |
-| Card number replaced by a token | Less sensitive data in the lakehouse | A token service and its access policy |
+| External token service | The card number leaves Silver too | A service to operate and its access policy |
 | Serverless compute | No cluster to size | Cost and features compared on the same workload |
 
 ## 6. Honest status
@@ -124,22 +125,20 @@ Full reasoning: [decision records](docs/decisions.md)
 | Question | Answer |
 |---|---|
 | Is it running? | No evidence of a run is stored in the repository. Workspace addresses are placeholders and the schedule is paused |
-| Is it tested? | Unit, integration and data quality tests are written. No test result is stored in the repository |
+| Is it tested? | Offline, yes: the real pipeline files run on local Spark, and Terraform has its own tests. Run `make lint`, `make test-unit` and `make infra-test`. Not yet on a workspace |
 | Can it go to production? | **Not yet.** The points below come first |
 
 **Known limits, in order of priority**
 
 | Point | Next step |
 |---|---|
-| Several Terraform variable files on `main` use a one-line syntax that Terraform rejects | Merge the rebuilt infrastructure branch after review |
-| The catalogue setup script contains a block of Python by mistake | Remove it and run the script on Dev |
-| Delivery uses stored tokens and a client secret | Move to federated identities, as designed on the branch |
-| The critical data quality test looks for check names that no longer exist | Use the current names, so that the test can really block a release |
-| A Staging environment is declared but not used by the delivery pipeline | Add the stage or remove the environment |
-| Gold `cardholder_360` contains the card number, masked on read | Replace it with a token |
+| Never run on a real workspace: the last checks need one | Deploy to Dev, run twice, and compare the row counts |
+| Capacity and cost are unknown | Measure one month of history, then size the clusters |
+| The erasure procedure covers Silver and Gold, not the Bronze tables | Extend it to Bronze and quarantine, then test it with one card |
+| Workspace addresses, alert addresses and cloud identifiers are placeholders | Fill them in for each environment |
 
 ## Go deeper
 
-[Data flow](docs/data_flow.md) · [Decisions](docs/decisions.md) · [Data classification](governance/data_classification.md) · [Access rules](governance/grants.sql) · [Same project on AWS](https://github.com/DiasLab27/Production-Grade-AWS-Databricks-Lakehouse-for-Fraud-Analytics)
+[Data flow](docs/data_flow.md) · [Decisions](docs/decisions.md) · [Data classification](governance/data_classification.md) · [Access rules](governance/grants.sql) · [Infrastructure](infrastructure/README.md) · [Same project on AWS](https://github.com/DiasLab27/Production-Grade-AWS-Databricks-Lakehouse-for-Fraud-Analytics)
 
 Product names and logos belong to their owners and are used only to identify the technologies.

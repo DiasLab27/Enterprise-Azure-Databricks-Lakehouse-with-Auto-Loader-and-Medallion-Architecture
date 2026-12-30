@@ -1,0 +1,51 @@
+# Deploys the bundle to one target, runs it, then applies the data quality gate.
+parameters:
+  - name: target
+    type: string
+  - name: runAndTest
+    type: boolean
+
+stages:
+  - stage: ${{ parameters.target }}
+    displayName: ${{ parameters.target }}
+    variables:
+      - group: lakehouse-${{ parameters.target }}
+    jobs:
+      - deployment: deploy
+        displayName: Deploy${{ iif(parameters.runAndTest, ', run and test', '') }}
+        environment: data-${{ parameters.target }}
+        timeoutInMinutes: 180
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+                - task: UsePythonVersion@0
+                  inputs:
+                    versionSpec: $(pythonVersion)
+                - script: |
+                    set -euo pipefail
+                    pip install -e ".[dev]"
+                    curl -fsSL "https://raw.githubusercontent.com/databricks/setup-cli/v$(databricksCliVersion)/install.sh" | sudo sh
+                  displayName: Install the tools
+                # The Databricks CLI and SDK reuse the Azure CLI session: no secret, no token.
+                - task: AzureCLI@2
+                  displayName: Deploy to ${{ parameters.target }}
+                  inputs:
+                    azureSubscription: data-${{ parameters.target }}
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    keepAzSessionActive: true # a run can outlive the federated token
+                    inlineScript: |
+                      set -euo pipefail
+                      cd databricks
+                      databricks bundle validate -t ${{ parameters.target }}
+                      databricks bundle deploy -t ${{ parameters.target }}
+                      if [ "${{ lower(parameters.runAndTest) }}" = "true" ]; then
+                        databricks bundle run main_lakehouse_workflow -t ${{ parameters.target }}
+                        ../scripts/live_tests.sh ${{ parameters.target }}
+                      fi
+                  env:
+                    DATABRICKS_AUTH_TYPE: azure-cli
+                    DATABRICKS_SQL_WAREHOUSE_ID: $(DATABRICKS_SQL_WAREHOUSE_ID)
+                    BUNDLE_VAR_adls_account_name: $(ADLS_ACCOUNT_NAME)

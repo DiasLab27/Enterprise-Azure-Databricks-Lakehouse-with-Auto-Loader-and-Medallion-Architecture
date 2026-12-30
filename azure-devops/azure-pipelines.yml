@@ -1,221 +1,70 @@
 # =============================================================================
-# Azure Databricks Lakehouse – CI/CD Pipeline
-# Triggered on every push to main; deploys DABs bundle to the prod workspace.
+# Data pipeline delivery (Azure DevOps)
+#   pull request : lint and unit tests
+#   main         : dev -> staging -> prod
+#
+# Set up once:
+#   - service connections  data-dev, data-staging, data-prod (Azure Resource Manager,
+#     workload identity federation, client ID of the <env>-data identity created by
+#     infrastructure/stacks/00-bootstrap). No token or password is stored.
+#   - environments         data-dev, data-staging, data-prod (approvals on staging and prod)
+#   - variable group       lakehouse-<env> for each environment, with
+#       ADLS_ACCOUNT_NAME            output of the infrastructure
+#       DATABRICKS_SQL_WAREHOUSE_ID  warehouse used by the tests
+# The infrastructure has its own pipeline: infrastructure/ci/azure-pipelines.infra.yml
 # =============================================================================
 
 trigger:
   branches:
-    include:
-      - main
+    include: [main]
   paths:
-    include:
-      - databricks/**
-      - infrastructure/**
-      - governance/**
+    include: [databricks/**, governance/**, scripts/**, tests/**, azure-devops/**, pyproject.toml]
 
 pr:
   branches:
-    include:
-      - main
-  paths:
-    include:
-      - databricks/**
-      - tests/**
+    include: [main]
 
 variables:
-  PYTHON_VERSION: "3.10"
-  DATABRICKS_CLI_VERSION: "0.209.0"
+  pythonVersion: "3.11"
+  databricksCliVersion: "1.27.0"
 
-# ---------------------------------------------------------------------------
-# Stage 1 – Validate & Test (runs on every PR and push)
-# ---------------------------------------------------------------------------
+pool:
+  vmImage: ubuntu-latest
+
 stages:
-  - stage: Validate
-    displayName: "Validate & Unit Test"
-    pool:
-      vmImage: "ubuntu-latest"
-
+  - stage: validate
+    displayName: Lint and unit tests
     jobs:
-      - job: UnitTests
-        displayName: "Run unit tests"
+      - job: unit_tests
+        displayName: Checks without cloud access
         steps:
           - task: UsePythonVersion@0
             inputs:
-              versionSpec: $(PYTHON_VERSION)
-            displayName: "Set Python version"
-
+              versionSpec: $(pythonVersion)
+          - script: pip install -e ".[dev]"
+            displayName: Install the dependencies
+          - script: make lint
+            displayName: Lint
           - script: |
-              pip install --upgrade pip
-              pip install -e ".[dev]"
-            displayName: "Install Python dependencies"
-
-          - script: |
-              ruff check databricks/src tests
-              ruff format --check databricks/src tests
-            displayName: "Lint (ruff)"
-
-          - script: |
-              pytest tests/unit -v --tb=short \
-                --junitxml=$(Build.ArtifactStagingDirectory)/unit-test-results.xml \
-                --cov=databricks/src --cov-report=xml:$(Build.ArtifactStagingDirectory)/coverage.xml
-            displayName: "Run unit tests (PySpark local mode)"
-
+              pytest tests/unit --cov=databricks/src \
+                --cov-report=xml:$(Build.ArtifactStagingDirectory)/coverage.xml \
+                --junitxml=$(Build.ArtifactStagingDirectory)/unit-tests.xml
+            displayName: Unit tests on local Spark
           - task: PublishTestResults@2
-            inputs:
-              testResultsFormat: "JUnit"
-              testResultsFiles: "$(Build.ArtifactStagingDirectory)/unit-test-results.xml"
-              testRunTitle: "Unit Tests"
             condition: always()
-            displayName: "Publish test results"
-
+            inputs:
+              testResultsFormat: JUnit
+              testResultsFiles: $(Build.ArtifactStagingDirectory)/unit-tests.xml
           - task: PublishCodeCoverageResults@2
-            inputs:
-              summaryFileLocation: "$(Build.ArtifactStagingDirectory)/coverage.xml"
             condition: always()
-            displayName: "Publish code coverage"
-
-      - job: BundleValidate
-        displayName: "Validate DABs bundle"
-        steps:
-          - task: UsePythonVersion@0
             inputs:
-              versionSpec: $(PYTHON_VERSION)
+              summaryFileLocation: $(Build.ArtifactStagingDirectory)/coverage.xml
 
-          - script: |
-              curl -fsSL https://raw.githubusercontent.com/databricks/setup-cli/main/install.sh | sh
-            displayName: "Install Databricks CLI"
-
-          - script: |
-              cd databricks
-              databricks bundle validate -t dev
-            displayName: "Validate bundle (dev target)"
-            env:
-              DATABRICKS_HOST: $(DATABRICKS_HOST_DEV)
-              DATABRICKS_TOKEN: $(DATABRICKS_TOKEN_DEV)
-
-# ---------------------------------------------------------------------------
-# Stage 2 – Deploy to Dev (on push to main)
-# ---------------------------------------------------------------------------
-  - stage: DeployDev
-    displayName: "Deploy to Dev"
-    dependsOn: Validate
-    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
-    pool:
-      vmImage: "ubuntu-latest"
-
-    jobs:
-      - deployment: DeployDev
-        displayName: "Deploy DABs bundle to Dev workspace"
-        environment: "dev"
-        strategy:
-          runOnce:
-            deploy:
-              steps:
-                - checkout: self
-
-                - task: UsePythonVersion@0
-                  inputs:
-                    versionSpec: $(PYTHON_VERSION)
-
-                - script: |
-                    curl -fsSL https://raw.githubusercontent.com/databricks/setup-cli/main/install.sh | sh
-                  displayName: "Install Databricks CLI"
-
-                - script: |
-                    pip install --upgrade pip
-                    pip install -e ".[dev]"
-                  displayName: "Install Python dependencies"
-
-                - script: |
-                    cd databricks
-                    databricks bundle deploy -t dev
-                  displayName: "Deploy lakehouse bundle to Dev"
-                  env:
-                    DATABRICKS_HOST: $(DATABRICKS_HOST_DEV)
-                    DATABRICKS_TOKEN: $(DATABRICKS_TOKEN_DEV)
-
-                - script: |
-                    cd databricks
-                    databricks bundle run main_lakehouse_workflow -t dev
-                  displayName: "Trigger pipeline run in Dev"
-                  env:
-                    DATABRICKS_HOST: $(DATABRICKS_HOST_DEV)
-                    DATABRICKS_TOKEN: $(DATABRICKS_TOKEN_DEV)
-
-# ---------------------------------------------------------------------------
-# Stage 3 – Integration Tests on Dev (after pipeline run)
-# ---------------------------------------------------------------------------
-  - stage: IntegrationTest
-    displayName: "Integration Tests (Dev)"
-    dependsOn: DeployDev
-    condition: succeeded()
-    pool:
-      vmImage: "ubuntu-latest"
-
-    jobs:
-      - job: IntegrationTests
-        displayName: "Run integration & DQ tests against Dev workspace"
-        steps:
-          - task: UsePythonVersion@0
-            inputs:
-              versionSpec: $(PYTHON_VERSION)
-
-          - script: |
-              pip install --upgrade pip
-              pip install -e ".[dev]"
-            displayName: "Install Python dependencies"
-
-          - script: |
-              pytest tests/data_quality tests/integration -v --tb=short --timeout=600 \
-                --junitxml=$(Build.ArtifactStagingDirectory)/integration-test-results.xml
-            displayName: "Run integration & DQ tests"
-            env:
-              DATABRICKS_HOST: $(DATABRICKS_HOST_DEV)
-              DATABRICKS_TOKEN: $(DATABRICKS_TOKEN_DEV)
-              DATABRICKS_PIPELINE_BRONZE_ID: $(BRONZE_PIPELINE_ID_DEV)
-              DATABRICKS_PIPELINE_SILVER_ID: $(SILVER_PIPELINE_ID_DEV)
-              DATABRICKS_PIPELINE_GOLD_ID: $(GOLD_PIPELINE_ID_DEV)
-              DATABRICKS_SQL_WAREHOUSE_ID: $(SQL_WAREHOUSE_ID_DEV)
-
-          - task: PublishTestResults@2
-            inputs:
-              testResultsFormat: "JUnit"
-              testResultsFiles: "$(Build.ArtifactStagingDirectory)/integration-test-results.xml"
-              testRunTitle: "Integration Tests"
-            condition: always()
-
-# ---------------------------------------------------------------------------
-# Stage 4 – Deploy to Production (manual approval gate)
-# ---------------------------------------------------------------------------
-  - stage: DeployProd
-    displayName: "Deploy to Production"
-    dependsOn: IntegrationTest
-    condition: succeeded()
-    pool:
-      vmImage: "ubuntu-latest"
-
-    jobs:
-      - deployment: DeployProd
-        displayName: "Deploy DABs bundle to Production workspace"
-        environment: "prod"    # ← environment in Azure DevOps with approval gate
-        strategy:
-          runOnce:
-            deploy:
-              steps:
-                - checkout: self
-
-                - task: UsePythonVersion@0
-                  inputs:
-                    versionSpec: $(PYTHON_VERSION)
-
-                - script: |
-                    curl -fsSL https://raw.githubusercontent.com/databricks/setup-cli/main/install.sh | sh
-                  displayName: "Install Databricks CLI"
-
-                - script: |
-                    cd databricks
-                    databricks bundle deploy -t prod
-                  displayName: "Deploy lakehouse bundle to Production"
-                  env:
-                    DATABRICKS_HOST: $(DATABRICKS_HOST_PROD)
-                    DATABRICKS_TOKEN: $(DATABRICKS_TOKEN_PROD)
+  - ${{ if and(eq(variables['Build.SourceBranch'], 'refs/heads/main'), ne(variables['Build.Reason'], 'PullRequest')) }}:
+      # In this order: each stage waits for the previous one.
+      - ${{ each target in split('dev,staging,prod', ',') }}:
+          - template: templates/deploy-target.yml
+            parameters:
+              target: ${{ target }}
+              # Production is deployed, not run: its schedule decides.
+              runAndTest: ${{ ne(target, 'prod') }}

@@ -6,15 +6,11 @@ resources:
       node_type_id: "Standard_D4s_v3"
       num_workers: 2
       autotermination_minutes: 30
+      # Unity Catalog decides what each user can read: no cloud credential on the cluster
+      data_security_mode: USER_ISOLATION
       spark_conf:
         spark.databricks.delta.preview.enabled: "true"
         spark.databricks.delta.schema.autoMerge.enabled: "true"
-        # OAuth pass-through for ADLS Gen2 (service principal auth)
-        fs.azure.account.auth.type: OAuth
-        fs.azure.account.oauth.provider.type: org.apache.hadoop.fs.azurebfs.oauth2.ClientCredsTokenProvider
-        fs.azure.account.oauth2.client.id: ${var.service_principal_id}
-        fs.azure.account.oauth2.client.secret: "{{secrets/lakehouse-scope/sp-client-secret}}"
-        fs.azure.account.oauth2.client.endpoint: "https://login.microsoftonline.com/{{secrets/lakehouse-scope/tenant-id}}/oauth2/token"
       azure_attributes:
         availability: SPOT_WITH_FALLBACK_AZURE
         first_on_demand: 1
