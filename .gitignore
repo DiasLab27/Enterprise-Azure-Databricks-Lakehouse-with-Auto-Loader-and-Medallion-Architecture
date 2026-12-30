@@ -11,11 +11,14 @@ build/
 # Terraform
 **/.terraform/
 *.tfstate
-*.tfstate.backup
 *.tfplan
 *.tfvars.json
-.terraform.lock.hcl
+*.tfstate.*
+# .terraform.lock.hcl is versioned on purpose: it pins the provider builds
+infrastructure/.work/
+infrastructure/modules/**/.terraform.lock.hcl
 override.tf
+*_override.tf
 override.tf.json
 
 # Databricks Asset Bundles

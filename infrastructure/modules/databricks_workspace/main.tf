@@ -1,34 +1,61 @@
-resource "azurerm_databricks_workspace" "lakehouse" {
-  name                        = "dbw-lakehouse-${var.environment}"
+resource "azurerm_databricks_workspace" "this" {
+  name                        = var.name
   resource_group_name         = var.resource_group_name
-  location                    = var.azure_location
-  sku                         = "premium"  # required for Unity Catalog
-  managed_resource_group_name = "rg-dbw-lakehouse-managed-${var.environment}"
+  location                    = var.location
+  managed_resource_group_name = var.managed_resource_group_name
+  sku                         = "premium" # required by Unity Catalog, Private Link and access control
+  tags                        = var.tags
 
-  # Enable managed VNet for network isolation
+  infrastructure_encryption_enabled     = true
+  public_network_access_enabled         = var.public_network_access_enabled
+  network_security_group_rules_required = var.private_link_enabled ? "NoAzureDatabricksRules" : "AllRules"
+
   custom_parameters {
-    no_public_ip                                         = true
-    virtual_network_id                                   = var.vnet_id
-    public_subnet_name                                   = var.public_subnet_name
-    private_subnet_name                                  = var.private_subnet_name
-    public_subnet_network_security_group_association_id  = var.public_nsg_association_id
-    private_subnet_network_security_group_association_id = var.private_nsg_association_id
-    storage_account_name                                 = var.storage_account_name
+    no_public_ip                                         = true # secure cluster connectivity
+    virtual_network_id                                   = var.network.vnet_id
+    public_subnet_name                                   = var.network.host_subnet_name
+    private_subnet_name                                  = var.network.container_subnet_name
+    public_subnet_network_security_group_association_id  = var.network.host_subnet_id
+    private_subnet_network_security_group_association_id = var.network.container_subnet_id
   }
 
-  tags = {
-    Environment = var.environment
-    Project     = "azure-lakehouse-platform"
-    ManagedBy   = "terraform"
+  dynamic "enhanced_security_compliance" {
+    for_each = length(var.compliance_security_profile_standards) > 0 ? [1] : []
+    content {
+      # The compliance profile requires the two other options.
+      automatic_cluster_update_enabled      = true
+      enhanced_security_monitoring_enabled  = true
+      compliance_security_profile_enabled   = true
+      compliance_security_profile_standards = var.compliance_security_profile_standards
+    }
   }
 }
 
-# Secret scope backed by Azure Key Vault for cluster ADLS credentials
-resource "databricks_secret_scope" "lakehouse" {
-  name = "lakehouse-scope"
+locals {
+  private_endpoints = concat(
+    var.private_link_enabled ? ["databricks_ui_api"] : [],
+    var.browser_authentication_endpoint_enabled ? ["browser_authentication"] : [],
+  )
+}
 
-  keyvault_metadata {
-    resource_id = var.key_vault_id
-    dns_name    = var.key_vault_uri
+resource "azurerm_private_endpoint" "this" {
+  for_each = toset(local.private_endpoints)
+
+  name                = "pe-${var.name}-${replace(each.value, "_", "-")}"
+  resource_group_name = var.resource_group_name
+  location            = var.location
+  subnet_id           = var.network.private_endpoint_subnet_id
+  tags                = var.tags
+
+  private_service_connection {
+    name                           = "psc-${var.name}-${replace(each.value, "_", "-")}"
+    private_connection_resource_id = azurerm_databricks_workspace.this.id
+    subresource_names              = [each.value]
+    is_manual_connection           = false
+  }
+
+  private_dns_zone_group {
+    name                 = "default"
+    private_dns_zone_ids = [var.private_dns_zone_id]
   }
 }

@@ -1,18 +1,21 @@
-output "workspace_url" {
-  description = "Databricks workspace URL"
-  value       = "https://${azurerm_databricks_workspace.lakehouse.workspace_url}"
+output "id" {
+  description = "Azure resource ID of the workspace."
+  value       = azurerm_databricks_workspace.this.id
+  depends_on  = [azurerm_private_endpoint.this]
 }
 
 output "workspace_id" {
-  description = "Databricks workspace ID (numeric)"
-  value       = azurerm_databricks_workspace.lakehouse.workspace_id
+  description = "Numeric Databricks workspace ID."
+  value       = azurerm_databricks_workspace.this.workspace_id
 }
 
-output "workspace_resource_id" {
-  description = "Azure resource ID of the Databricks workspace"
-  value       = azurerm_databricks_workspace.lakehouse.id
+output "url" {
+  description = "Workspace URL, with scheme."
+  value       = "https://${azurerm_databricks_workspace.this.workspace_url}"
+  depends_on  = [azurerm_private_endpoint.this]
 }
 
-output "secret_scope_name" {
-  value = databricks_secret_scope.lakehouse.name
+output "managed_resource_group_name" {
+  description = "Managed resource group name."
+  value       = azurerm_databricks_workspace.this.managed_resource_group_name
 }
