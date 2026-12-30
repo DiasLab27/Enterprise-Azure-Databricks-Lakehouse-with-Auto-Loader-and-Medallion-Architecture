@@ -107,6 +107,15 @@ governance-grants:  ## Apply RBAC grants SQL
 devops-trigger:  ## Trigger the Azure DevOps pipeline via az CLI (requires az login)
 	az pipelines run --name "azure-lakehouse-platform" --branch main
 
+erasure-check:  ## Count the rows of one cardholder and list the source files (REQUEST=REQ-1)
+	python scripts/erase_cardholder.py --catalog $(CATALOG) --prefix $(PREFIX) --request-id $(REQUEST)
+
+erasure-run:  ## Delete one cardholder from Bronze and Silver (REQUEST=REQ-1)
+	python scripts/erase_cardholder.py --catalog $(CATALOG) --prefix $(PREFIX) --request-id $(REQUEST) --execute
+
+erasure-verify:  ## Check that nothing is left after the Gold refresh (REQUEST=REQ-1)
+	python scripts/erase_cardholder.py --catalog $(CATALOG) --prefix $(PREFIX) --request-id $(REQUEST) --verify
+
 # ---------------------------------------------------------------------------
 # Clean
 # ---------------------------------------------------------------------------

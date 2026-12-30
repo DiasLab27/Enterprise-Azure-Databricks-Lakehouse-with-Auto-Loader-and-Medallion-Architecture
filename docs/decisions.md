@@ -240,7 +240,7 @@ Apply a **PII reduction** pattern in Silver:
 - Gold tables contain no raw PII (no exact name, address, DOB, or full PAN)
 - Analysts can query Silver with masked identifiers
 - Data engineers have full access for debugging and reprocessing
-- GDPR right-to-erasure can be executed by deleting rows matching `cc_num` in Silver and re-triggering Gold
+- An erasure must cover every table that holds the card number, not only Silver: see the last decision of this page
 
 ---
 
@@ -291,3 +291,31 @@ Order the versions by **file modification time**, then by transaction time.
 ### Consequences
 - A correction sent in a later file is always applied
 - An old file that is sent again counts as the most recent
+
+---
+
+## ADR-012 – Erasure in every table
+
+**Date**: 2026-12-30  
+**Status**: Accepted
+
+### Context
+An erasure request must remove a cardholder from the source files, Bronze, quarantine, Silver and Gold.
+Silver follows Bronze as a stream, and a stream stops when rows are deleted in its source.
+
+### Decision
+Delete the rows in each table with **one script**, from Bronze to Silver, then recompute Gold.
+The streams ignore deletions (`skipChangeCommits`), so the daily job continues.
+
+### Alternatives Considered
+| Alternative | Rejected Reason |
+|---|---|
+| Full refresh after cleaning the files | Reads the full history again for one person |
+| Delete in Silver only | The data stays in Bronze and comes back at the next full refresh |
+| One encryption key per cardholder, destroyed on request | Strong, but heavy key management for a batch platform |
+
+### Consequences
+- Any other deletion or update made by hand in Bronze is ignored by Silver too
+- The rows leave the queries at once, and the files after a delay: see the [procedure](../governance/erasure_procedure.md)
+- Searches by card number read more files, because the number is not in the table statistics
+- Source files are rewritten by hand

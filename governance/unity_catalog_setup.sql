@@ -45,3 +45,15 @@ CREATE TABLE IF NOT EXISTS ${catalog_name}.audit.autoloader_schema_evolution (
 USING DELTA
 COMMENT 'Tracks Auto Loader schema evolution events for Bronze tables'
 PARTITIONED BY (run_date);
+
+-- Proof of each erasure request. Never store a card number, a token or a name here
+CREATE TABLE IF NOT EXISTS ${catalog_name}.audit.erasure_log (
+    request_id  STRING    NOT NULL COMMENT 'Reference of the request, without personal data',
+    step        STRING    NOT NULL COMMENT 'started | deleted | verified',
+    table_name  STRING,
+    row_count   BIGINT,
+    done_by     STRING    NOT NULL,
+    done_at     TIMESTAMP NOT NULL
+)
+USING DELTA
+COMMENT 'Steps of each erasure request, written by scripts/erase_cardholder.py';

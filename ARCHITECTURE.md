@@ -134,11 +134,11 @@ Full reasoning: [decision records](docs/decisions.md)
 |---|---|
 | Never run on a real workspace: the last checks need one | Deploy to Dev, run twice, and compare the row counts |
 | Capacity and cost are unknown | Measure one month of history, then size the clusters |
-| The erasure procedure covers Silver and Gold, not the Bronze tables | Extend it to Bronze and quarantine, then test it with one card |
+| The erasure script has only run offline, and source files are rewritten by hand | Run the [procedure](governance/erasure_procedure.md) on Dev with a test card |
 | Workspace addresses, alert addresses and cloud identifiers are placeholders | Fill them in for each environment |
 
 ## Go deeper
 
-[Data flow](docs/data_flow.md) · [Decisions](docs/decisions.md) · [Data classification](governance/data_classification.md) · [Access rules](governance/grants.sql) · [Infrastructure](infrastructure/README.md) · [Same project on AWS](https://github.com/DiasLab27/Production-Grade-AWS-Databricks-Lakehouse-for-Fraud-Analytics)
+[Data flow](docs/data_flow.md) · [Decisions](docs/decisions.md) · [Data classification](governance/data_classification.md) · [Access rules](governance/grants.sql) · [Erasure procedure](governance/erasure_procedure.md) · [Infrastructure](infrastructure/README.md) · [Same project on AWS](https://github.com/DiasLab27/Production-Grade-AWS-Databricks-Lakehouse-for-Fraud-Analytics)
 
 Product names and logos belong to their owners and are used only to identify the technologies.
